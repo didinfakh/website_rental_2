@@ -1,0 +1,802 @@
+# Design Document: Dream Drive Car Rental
+
+## Overview
+
+Dream Drive adalah platform web rental mobil mewah yang dibangun dengan Laravel 11. Platform ini melayani dua segmen pengguna: **Customer** yang menelusuri dan memesan mobil, serta **Admin** yang mengelola armada, pemesanan, dan data pelanggan.
+
+Desain sistem mengikuti arsitektur MVC Laravel standar dengan pendekatan server-side rendering menggunakan Blade templating. Interaktivitas ringan ditangani oleh Alpine.js di sisi klien, sementara styling menggunakan Tailwind CSS dengan skema warna hitam-putih elegan.
+
+### Tujuan Desain
+
+- Memberikan pengalaman browsing mobil mewah yang mulus dan responsif
+- Menyediakan alur pemesanan yang jelas dan aman
+- Memudahkan admin mengelola seluruh operasional platform
+- Memastikan keamanan data pengguna dan transaksi
+
+---
+
+## Architecture
+
+### Arsitektur Sistem
+
+```
+┌─────────────────────────────────────────────────────────────┐
+│                        Browser (Client)                      │
+│              Blade Templates + Tailwind CSS + Alpine.js      │
+└──────────────────────────┬──────────────────────────────────┘
+                           │ HTTP Request
+┌──────────────────────────▼──────────────────────────────────┐
+│                    Laravel 11 Application                    │
+│                                                              │
+│  ┌─────────────┐  ┌──────────────┐  ┌────────────────────┐  │
+│  │   Routes    │  │  Middleware  │  │   Service Layer    │  │
+│  │ web.php     │→ │ Auth, Role,  │→ │  BookingService    │  │
+│  │             │  │ CSRF, Guest  │  │  CarService        │  │
+│  └─────────────┘  └──────────────┘  └────────────────────┘  │
+│                                              │               │
+│  ┌─────────────────────────────────────────▼─────────────┐  │
+│  │                    Controllers                         │  │
+│  │  HomeController  CarController  BookingController     │  │
+│  │  AuthController  Admin/*Controllers                   │  │
+│  └─────────────────────────────────────────┬─────────────┘  │
+│                                            │                 │
+│  ┌─────────────────────────────────────────▼─────────────┐  │
+│  │                  Eloquent Models                       │  │
+│  │  User  Car  CarImage  Booking  Testimonial  FAQ        │  │
+│  └─────────────────────────────────────────┬─────────────┘  │
+└────────────────────────────────────────────┼────────────────┘
+                                             │
+┌────────────────────────────────────────────▼────────────────┐
+│                    PostgreSQL Database                       │
+│         users, cars, car_images, bookings,                  │
+│         testimonials, faqs                                  │
+└─────────────────────────────────────────────────────────────┘
+```
+
+### Pola Arsitektur
+
+- **MVC (Model-View-Controller)**: Pemisahan logika bisnis, presentasi, dan data
+- **Repository Pattern** (opsional): Untuk abstraksi query kompleks pada Car dan Booking
+- **Service Layer**: `BookingService` untuk logika kalkulasi harga dan validasi ketersediaan
+- **Middleware-based Authorization**: Role check via custom middleware `AdminMiddleware`
+- **Soft Deletes**: Untuk Car agar data historis booking tetap terjaga
+
+### Alur Request Utama
+
+```
+Guest → Route → [Middleware] → Controller → Model → DB
+                                    ↓
+                              View (Blade)
+                                    ↓
+                              Response (HTML)
+```
+
+---
+
+## Components and Interfaces
+
+### Route Structure
+
+#### Public Routes (Guest & Customer)
+
+```
+GET  /                          HomeController@index
+GET  /cars                      CarController@index
+GET  /cars/{car}                CarController@show
+GET  /login                     AuthController@showLogin
+POST /login                     AuthController@login
+GET  /register                  AuthController@showRegister
+POST /register                  AuthController@register
+POST /logout                    AuthController@logout
+```
+
+#### Authenticated Customer Routes (middleware: auth, role:customer)
+
+```
+GET  /bookings                  BookingController@index
+GET  /bookings/create/{car}     BookingController@create
+POST /bookings                  BookingController@store
+GET  /bookings/{booking}        BookingController@show
+POST /bookings/{booking}/cancel BookingController@cancel
+GET  /testimonials/create/{booking} TestimonialController@create
+POST /testimonials              TestimonialController@store
+```
+
+#### Admin Routes (middleware: auth, role:admin, prefix: /admin)
+
+```
+GET  /admin/dashboard           Admin\DashboardController@index
+GET  /admin/cars                Admin\CarController@index
+GET  /admin/cars/create         Admin\CarController@create
+POST /admin/cars                Admin\CarController@store
+GET  /admin/cars/{car}/edit     Admin\CarController@edit
+PUT  /admin/cars/{car}          Admin\CarController@update
+DELETE /admin/cars/{car}        Admin\CarController@destroy
+
+GET  /admin/bookings            Admin\BookingController@index
+GET  /admin/bookings/{booking}  Admin\BookingController@show
+POST /admin/bookings/{booking}/confirm   Admin\BookingController@confirm
+POST /admin/bookings/{booking}/complete  Admin\BookingController@complete
+POST /admin/bookings/{booking}/cancel    Admin\BookingController@cancel
+
+GET  /admin/customers           Admin\CustomerController@index
+GET  /admin/customers/{user}    Admin\CustomerController@show
+POST /admin/customers/{user}/deactivate Admin\CustomerController@deactivate
+
+GET  /admin/testimonials        Admin\TestimonialController@index
+DELETE /admin/testimonials/{testimonial} Admin\TestimonialController@destroy
+```
+
+### Controllers
+
+#### `HomeController`
+- `index()`: Mengambil featured cars, testimonials, FAQs untuk landing page
+
+#### `CarController`
+- `index()`: Listing dengan filter (category, brand, price range, keyword), pagination 12 per halaman
+- `show(Car $car)`: Detail mobil dengan gallery images
+
+#### `BookingController`
+- `create(Car $car)`: Form pemesanan untuk car tertentu
+- `store(Request $request)`: Validasi dan buat booking baru via `BookingService`
+- `index()`: Riwayat booking customer yang login
+- `cancel(Booking $booking)`: Batalkan booking pending
+
+#### `AuthController`
+- `showLogin()`, `login()`, `showRegister()`, `register()`, `logout()`
+
+#### `Admin\DashboardController`
+- `index()`: Statistik ringkasan (total cars, active bookings, customers, revenue)
+
+#### `Admin\CarController`
+- CRUD lengkap + upload gambar ke `storage/app/public/cars`
+
+#### `Admin\BookingController`
+- Listing dengan filter status, confirm/complete/cancel actions
+
+#### `Admin\CustomerController`
+- Listing, detail, deactivate customer
+
+#### `Admin\TestimonialController`
+- Listing dan delete testimonial
+
+### Middleware
+
+```php
+// app/Http/Middleware/RoleMiddleware.php
+class RoleMiddleware {
+    public function handle(Request $request, Closure $next, string $role): Response {
+        if (!auth()->check() || auth()->user()->role !== $role) {
+            if ($role === 'admin') {
+                return auth()->check()
+                    ? abort(403)
+                    : redirect()->route('login');
+            }
+            return redirect()->route('login');
+        }
+        return $next($request);
+    }
+}
+```
+
+### Service Layer
+
+#### `BookingService`
+
+```php
+class BookingService {
+    public function calculateTotalPrice(Car $car, Carbon $startDate, Carbon $endDate): int
+    public function checkAvailability(Car $car, Carbon $startDate, Carbon $endDate, ?int $excludeBookingId = null): bool
+    public function createBooking(User $user, Car $car, array $data): Booking
+    public function cancelBooking(Booking $booking): void
+}
+```
+
+### Blade Views Structure
+
+```
+resources/views/
+├── layouts/
+│   ├── app.blade.php          # Layout publik (navbar, footer)
+│   └── admin.blade.php        # Layout admin (sidebar, topbar)
+├── home/
+│   └── index.blade.php        # Landing page
+├── cars/
+│   ├── index.blade.php        # Car listing
+│   └── show.blade.php         # Car detail
+├── bookings/
+│   ├── create.blade.php       # Form booking
+│   ├── show.blade.php         # Konfirmasi booking
+│   └── index.blade.php        # Riwayat booking
+├── auth/
+│   ├── login.blade.php
+│   └── register.blade.php
+├── testimonials/
+│   └── create.blade.php
+└── admin/
+    ├── dashboard/index.blade.php
+    ├── cars/
+    │   ├── index.blade.php
+    │   ├── create.blade.php
+    │   └── edit.blade.php
+    ├── bookings/
+    │   ├── index.blade.php
+    │   └── show.blade.php
+    ├── customers/
+    │   ├── index.blade.php
+    │   └── show.blade.php
+    └── testimonials/
+        └── index.blade.php
+```
+
+### Alpine.js Components
+
+| Komponen | Lokasi | Fungsi |
+|---|---|---|
+| FAQ Accordion | `home/index.blade.php` | Toggle visibility jawaban FAQ |
+| Image Gallery | `cars/show.blade.php` | Ganti main image saat thumbnail diklik |
+| Mobile Nav Toggle | `layouts/app.blade.php` | Buka/tutup menu mobile |
+| Date Picker | `bookings/create.blade.php` | Validasi tanggal booking |
+| Confirm Dialog | Berbagai halaman | Konfirmasi aksi delete/cancel |
+
+---
+
+## Data Models
+
+### Entity Relationship Diagram
+
+```
+users ──────────────── bookings ──────────────── cars
+  │                       │                        │
+  │ (1:N)                 │ (N:1)                  │ (1:N)
+  │                       │                        │
+  └── testimonials         └── (car_id)            └── car_images
+                                                         (is_primary)
+
+faqs (standalone)
+```
+
+### Database Schema
+
+#### Table: `users`
+
+```sql
+CREATE TABLE users (
+    id          BIGSERIAL PRIMARY KEY,
+    name        VARCHAR(255) NOT NULL,
+    email       VARCHAR(255) NOT NULL UNIQUE,
+    password    VARCHAR(255) NOT NULL,
+    role        VARCHAR(20) NOT NULL DEFAULT 'customer',  -- 'customer' | 'admin'
+    status      VARCHAR(20) NOT NULL DEFAULT 'active',    -- 'active' | 'inactive'
+    remember_token VARCHAR(100),
+    created_at  TIMESTAMP,
+    updated_at  TIMESTAMP
+);
+```
+
+#### Table: `cars`
+
+```sql
+CREATE TABLE cars (
+    id              BIGSERIAL PRIMARY KEY,
+    brand           VARCHAR(100) NOT NULL,
+    model           VARCHAR(100) NOT NULL,
+    year            SMALLINT NOT NULL,
+    category        VARCHAR(50) NOT NULL,   -- 'sedan'|'suv'|'sports'|'convertible'|'supercar'
+    price_per_day   INTEGER NOT NULL,       -- dalam Rupiah
+    description     TEXT,
+    status          VARCHAR(20) NOT NULL DEFAULT 'available', -- 'available'|'rented'|'maintenance'|'sold'
+    is_featured     BOOLEAN NOT NULL DEFAULT FALSE,
+    deleted_at      TIMESTAMP,             -- soft delete
+    created_at      TIMESTAMP,
+    updated_at      TIMESTAMP
+);
+```
+
+#### Table: `car_images`
+
+```sql
+CREATE TABLE car_images (
+    id          BIGSERIAL PRIMARY KEY,
+    car_id      BIGINT NOT NULL REFERENCES cars(id) ON DELETE CASCADE,
+    image_path  VARCHAR(500) NOT NULL,     -- path relatif dari storage/app/public
+    is_primary  BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at  TIMESTAMP,
+    updated_at  TIMESTAMP
+);
+```
+
+#### Table: `bookings`
+
+```sql
+CREATE TABLE bookings (
+    id              BIGSERIAL PRIMARY KEY,
+    user_id         BIGINT NOT NULL REFERENCES users(id),
+    car_id          BIGINT NOT NULL REFERENCES cars(id),
+    start_date      DATE NOT NULL,
+    end_date        DATE NOT NULL,
+    total_price     INTEGER NOT NULL,      -- dalam Rupiah
+    status          VARCHAR(20) NOT NULL DEFAULT 'pending',
+                    -- 'pending'|'confirmed'|'active'|'completed'|'cancelled'
+    notes           TEXT,
+    created_at      TIMESTAMP,
+    updated_at      TIMESTAMP
+);
+```
+
+#### Table: `testimonials`
+
+```sql
+CREATE TABLE testimonials (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     BIGINT NOT NULL REFERENCES users(id),
+    booking_id  BIGINT REFERENCES bookings(id),
+    rating      SMALLINT NOT NULL CHECK (rating BETWEEN 1 AND 5),
+    comment     TEXT NOT NULL,
+    created_at  TIMESTAMP,
+    updated_at  TIMESTAMP
+);
+```
+
+#### Table: `faqs`
+
+```sql
+CREATE TABLE faqs (
+    id          BIGSERIAL PRIMARY KEY,
+    question    TEXT NOT NULL,
+    answer      TEXT NOT NULL,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    created_at  TIMESTAMP,
+    updated_at  TIMESTAMP
+);
+```
+
+### Eloquent Models
+
+#### `User` Model
+
+```php
+class User extends Authenticatable {
+    protected $fillable = ['name', 'email', 'password', 'role', 'status'];
+    protected $hidden   = ['password', 'remember_token'];
+    protected $casts    = ['password' => 'hashed'];
+
+    public function bookings(): HasMany { ... }
+    public function testimonials(): HasMany { ... }
+    public function isAdmin(): bool { return $this->role === 'admin'; }
+    public function isActive(): bool { return $this->status === 'active'; }
+}
+```
+
+#### `Car` Model
+
+```php
+class Car extends Model {
+    use SoftDeletes;
+    protected $fillable = ['brand', 'model', 'year', 'category', 'price_per_day',
+                           'description', 'status', 'is_featured'];
+
+    public function images(): HasMany { ... }
+    public function primaryImage(): HasOne { ... }  // where is_primary = true
+    public function bookings(): HasMany { ... }
+    public function isAvailable(): bool { return $this->status === 'available'; }
+}
+```
+
+#### `Booking` Model
+
+```php
+class Booking extends Model {
+    protected $fillable = ['user_id', 'car_id', 'start_date', 'end_date',
+                           'total_price', 'status', 'notes'];
+    protected $casts    = ['start_date' => 'date', 'end_date' => 'date'];
+
+    public function user(): BelongsTo { ... }
+    public function car(): BelongsTo { ... }
+    public function testimonial(): HasOne { ... }
+    public function getRentalDaysAttribute(): int { ... }
+    public function isPending(): bool { return $this->status === 'pending'; }
+    public function isCancellable(): bool { return $this->status === 'pending'; }
+}
+```
+
+#### `CarImage` Model
+
+```php
+class CarImage extends Model {
+    protected $fillable = ['car_id', 'image_path', 'is_primary'];
+    public function car(): BelongsTo { ... }
+    public function getUrlAttribute(): string {
+        return Storage::url($this->image_path);
+    }
+}
+```
+
+#### `Testimonial` Model
+
+```php
+class Testimonial extends Model {
+    protected $fillable = ['user_id', 'booking_id', 'rating', 'comment'];
+    public function user(): BelongsTo { ... }
+    public function booking(): BelongsTo { ... }
+}
+```
+
+### Indexes
+
+```sql
+-- Performa query listing dan filter
+CREATE INDEX idx_cars_status ON cars(status) WHERE deleted_at IS NULL;
+CREATE INDEX idx_cars_category ON cars(category) WHERE deleted_at IS NULL;
+CREATE INDEX idx_cars_brand ON cars(brand) WHERE deleted_at IS NULL;
+CREATE INDEX idx_cars_featured ON cars(is_featured) WHERE deleted_at IS NULL;
+
+-- Performa query booking
+CREATE INDEX idx_bookings_user_id ON bookings(user_id);
+CREATE INDEX idx_bookings_car_id ON bookings(car_id);
+CREATE INDEX idx_bookings_status ON bookings(status);
+CREATE INDEX idx_bookings_dates ON bookings(car_id, start_date, end_date);
+
+-- Primary image lookup
+CREATE INDEX idx_car_images_primary ON car_images(car_id, is_primary);
+```
+
+---
+
+## Correctness Properties
+
+*A property is a characteristic or behavior that should hold true across all valid executions of a system — essentially, a formal statement about what the system should do. Properties serve as the bridge between human-readable specifications and machine-verifiable correctness guarantees.*
+
+
+### Property 1: Car Listing Hanya Menampilkan Mobil Tersedia
+
+*For any* koleksi mobil dengan status yang beragam, halaman listing hanya boleh menampilkan mobil dengan status `available`.
+
+**Validates: Requirements 2.1**
+
+---
+
+### Property 2: Filter Mobil Mengembalikan Hasil yang Konsisten
+
+*For any* kombinasi filter aktif (category, brand, price range, keyword) dan koleksi mobil, semua mobil yang dikembalikan harus memenuhi **setiap** kondisi filter yang aktif secara bersamaan.
+
+**Validates: Requirements 2.2, 2.3, 2.4, 2.5, 2.6**
+
+---
+
+### Property 3: Kartu Mobil Menampilkan Semua Field yang Diperlukan
+
+*For any* objek Car, kartu yang dirender harus mengandung: primary image, brand, model, year, price_per_day, category badge, dan tombol aksi (Rent Now / View Details).
+
+**Validates: Requirements 1.4, 2.8**
+
+---
+
+### Property 4: Halaman Detail Mobil Menampilkan Semua Informasi
+
+*For any* objek Car, halaman detail harus menampilkan: full image gallery, brand, model, year, category, status, price_per_day, dan description.
+
+**Validates: Requirements 3.1, 3.2**
+
+---
+
+### Property 5: Visibilitas Tombol "Book Now" Sesuai Status Mobil
+
+*For any* objek Car, tombol "Book Now" harus tampil jika dan hanya jika status mobil adalah `available`. Untuk status lain (`rented`, `maintenance`, `sold`), tombol harus disembunyikan dan label status ditampilkan.
+
+**Validates: Requirements 3.4, 3.5**
+
+---
+
+### Property 6: Registrasi Selalu Membuat Akun dengan Role `customer`
+
+*For any* data registrasi yang valid (email unik, nama, password ≥ 8 karakter), akun yang dibuat harus memiliki role `customer` — terlepas dari nilai apapun yang mungkin disisipkan ke field role.
+
+**Validates: Requirements 4.1, 4.7**
+
+---
+
+### Property 7: Kalkulasi Total Harga Booking
+
+*For any* mobil dengan `price_per_day` tertentu dan rentang tanggal yang valid (start_date < end_date), `total_price` yang tersimpan harus sama dengan `price_per_day × (end_date − start_date)` dalam satuan hari.
+
+**Validates: Requirements 5.2**
+
+---
+
+### Property 8: Deteksi Overlap Booking
+
+*For any* mobil yang memiliki booking dengan status `confirmed` atau `active`, permintaan booking baru (baik dari customer maupun konfirmasi admin) yang tanggalnya overlap dengan booking yang ada harus ditolak.
+
+**Validates: Requirements 5.5, 9.6**
+
+---
+
+### Property 9: Booking Baru Selalu Berstatus `pending`
+
+*For any* data booking yang valid yang disubmit oleh customer yang terautentikasi, booking yang berhasil dibuat harus memiliki status `pending`.
+
+**Validates: Requirements 5.1**
+
+---
+
+### Property 10: Halaman Konfirmasi Booking Menampilkan Semua Detail
+
+*For any* objek Booking, halaman konfirmasi harus menampilkan: detail mobil (brand, model), rental period (start_date, end_date), jumlah hari, dan total_price.
+
+**Validates: Requirements 5.7**
+
+---
+
+### Property 11: Riwayat Booking Hanya Menampilkan Booking Milik Customer
+
+*For any* customer yang terautentikasi, halaman "My Bookings" hanya boleh menampilkan booking yang dimiliki oleh customer tersebut, diurutkan berdasarkan `created_at` descending.
+
+**Validates: Requirements 6.1**
+
+---
+
+### Property 12: Pembatalan Booking Memperbarui Status Booking dan Mobil
+
+*For any* booking dengan status `pending`, setelah dibatalkan oleh customer: status booking harus berubah menjadi `cancelled` dan status mobil terkait harus kembali menjadi `available`.
+
+**Validates: Requirements 6.4**
+
+---
+
+### Property 13: Proteksi Route Admin
+
+*For any* route dengan prefix `/admin`, request dari pengguna yang tidak terautentikasi harus mendapat redirect 302 ke halaman login, dan request dari customer yang terautentikasi harus mendapat response 403 Forbidden.
+
+**Validates: Requirements 7.2, 7.3**
+
+---
+
+### Property 14: Primary Image Bersifat Eksklusif per Mobil
+
+*For any* mobil dengan beberapa gambar, menetapkan satu gambar sebagai primary harus menghasilkan tepat satu gambar dengan `is_primary = true` dan semua gambar lainnya dengan `is_primary = false`.
+
+**Validates: Requirements 8.8**
+
+---
+
+### Property 15: Filter Booking Admin Mengembalikan Hasil yang Konsisten
+
+*For any* filter status booking yang dipilih admin, semua booking yang ditampilkan harus memiliki status yang sesuai dengan filter tersebut.
+
+**Validates: Requirements 9.2**
+
+---
+
+### Property 16: Customer Nonaktif Tidak Dapat Login
+
+*For any* customer dengan status `inactive`, percobaan login dengan kredensial yang benar harus ditolak dengan pesan error yang sesuai.
+
+**Validates: Requirements 10.3, 10.4**
+
+---
+
+### Property 17: Pagination Membatasi Tampilan Maksimal 12 Item
+
+*For any* koleksi mobil yang tersedia dengan jumlah lebih dari 12, halaman listing harus menampilkan maksimal 12 mobil per halaman.
+
+**Validates: Requirements 12.3**
+
+---
+
+### Property 18: Password Pengguna Selalu Di-hash
+
+*For any* proses registrasi pengguna, password yang tersimpan di database tidak boleh sama dengan plaintext password yang diinput, dan harus dapat diverifikasi menggunakan algoritma bcrypt.
+
+**Validates: Requirements 13.3**
+
+---
+
+### Property 19: Validasi Upload File
+
+*For any* file yang diupload ke sistem, file dengan MIME type selain JPEG/PNG/WebP atau ukuran lebih dari 5 MB harus ditolak sebelum disimpan.
+
+**Validates: Requirements 13.4, 8.9**
+
+---
+
+## Error Handling
+
+### Validasi Input
+
+Semua validasi menggunakan Laravel Form Request classes dengan pesan error dalam Bahasa Indonesia:
+
+| Kondisi | Pesan Error |
+|---|---|
+| Email sudah terdaftar | "Email sudah terdaftar" |
+| Password < 8 karakter | "Password minimal 8 karakter" |
+| Kredensial login salah | "Email atau password salah" |
+| Akun nonaktif | "Akun Anda telah dinonaktifkan. Hubungi administrator." |
+| Start date di masa lalu | "Tanggal mulai tidak boleh di masa lalu" |
+| End date ≤ start date | "Tanggal selesai harus setelah tanggal mulai" |
+| Mobil tidak tersedia | "Mobil tidak tersedia pada tanggal yang dipilih" |
+| Booking aktif saat delete | "Mobil tidak dapat dihapus karena memiliki booking aktif" |
+| Rating di luar 1-5 | "Rating harus antara 1 dan 5" |
+| Komentar < 10 karakter | "Komentar minimal 10 karakter" |
+
+### HTTP Error Responses
+
+| Skenario | HTTP Status | Handling |
+|---|---|---|
+| Guest akses route admin | 302 | Redirect ke `/login` |
+| Customer akses route admin | 403 | Blade view `errors/403.blade.php` |
+| Resource tidak ditemukan | 404 | Blade view `errors/404.blade.php` |
+| Cancel booking non-pending | 403 | JSON response `{"error": "Forbidden"}` |
+| CSRF token mismatch | 419 | Redirect kembali dengan error |
+
+### File Upload Errors
+
+```php
+// Dalam CarRequest.php
+'images.*' => [
+    'required',
+    'file',
+    'mimes:jpeg,png,webp',
+    'max:5120',  // 5 MB dalam KB
+],
+```
+
+### Database Errors
+
+- **Duplicate entry**: Ditangani oleh validasi sebelum query
+- **Foreign key violation**: Ditangani oleh soft delete pada Car
+- **Connection failure**: Laravel default exception handler menampilkan halaman error 500
+
+### Gambar Gagal Dimuat
+
+Blade template menggunakan `onerror` handler untuk menampilkan placeholder:
+
+```html
+<img src="{{ $car->primaryImage?->url }}"
+     alt="{{ $car->brand }} {{ $car->model }}"
+     onerror="this.src='/images/car-placeholder.jpg'">
+```
+
+---
+
+## Testing Strategy
+
+### Pendekatan Pengujian Ganda
+
+Pengujian menggunakan dua pendekatan komplementer:
+
+1. **Unit/Feature Tests** (PHPUnit + Laravel TestCase): Menguji skenario spesifik, edge cases, dan integrasi komponen
+2. **Property-Based Tests** (PHPUnit dengan data providers atau library seperti [Eris](https://github.com/giorgiosironi/eris)): Menguji properti universal di berbagai input
+
+### Library Property-Based Testing
+
+Untuk PHP/Laravel, gunakan **[Eris](https://github.com/giorgiosironi/eris)** — library PBT untuk PHP yang terinspirasi dari QuickCheck.
+
+```bash
+composer require --dev giorgiosironi/eris
+```
+
+Setiap property test dikonfigurasi untuk minimum **100 iterasi**.
+
+### Struktur Test
+
+```
+tests/
+├── Unit/
+│   ├── BookingServiceTest.php      # Unit test untuk BookingService
+│   ├── CarModelTest.php            # Unit test untuk Car model
+│   └── UserModelTest.php           # Unit test untuk User model
+├── Feature/
+│   ├── Auth/
+│   │   ├── RegistrationTest.php
+│   │   └── LoginTest.php
+│   ├── Cars/
+│   │   ├── CarListingTest.php
+│   │   └── CarDetailTest.php
+│   ├── Bookings/
+│   │   ├── BookingCreationTest.php
+│   │   └── BookingCancellationTest.php
+│   ├── Admin/
+│   │   ├── AdminAuthorizationTest.php
+│   │   ├── AdminCarManagementTest.php
+│   │   └── AdminBookingManagementTest.php
+│   └── Testimonials/
+│       └── TestimonialTest.php
+└── Property/
+    ├── CarFilterPropertyTest.php   # Properties 1, 2, 3
+    ├── BookingPropertyTest.php     # Properties 7, 8, 9, 10, 11, 12
+    ├── AuthPropertyTest.php        # Properties 6, 16, 18
+    └── AdminPropertyTest.php       # Properties 13, 14, 15, 17, 19
+```
+
+### Implementasi Property Tests
+
+Setiap property test harus:
+- Menggunakan tag komentar: `// Feature: dream-drive-car-rental, Property {N}: {property_text}`
+- Dikonfigurasi minimum 100 iterasi
+- Menggunakan in-memory database (SQLite) untuk performa
+
+**Contoh implementasi Property 7 (Kalkulasi Total Harga):**
+
+```php
+// Feature: dream-drive-car-rental, Property 7: total_price = price_per_day * rental_days
+public function test_total_price_calculation(): void
+{
+    $this->forAll(
+        Generator\choose(100000, 10000000),  // price_per_day
+        Generator\choose(1, 30)              // rental days
+    )->then(function (int $pricePerDay, int $days) {
+        $startDate = Carbon::today();
+        $endDate   = Carbon::today()->addDays($days);
+
+        $car = Car::factory()->create(['price_per_day' => $pricePerDay]);
+        $totalPrice = $this->bookingService->calculateTotalPrice($car, $startDate, $endDate);
+
+        $this->assertEquals($pricePerDay * $days, $totalPrice);
+    });
+}
+```
+
+**Contoh implementasi Property 2 (Filter Konsisten):**
+
+```php
+// Feature: dream-drive-car-rental, Property 2: filter returns only matching cars
+public function test_category_filter_returns_only_matching_cars(): void
+{
+    $categories = ['sedan', 'suv', 'sports', 'convertible', 'supercar'];
+
+    $this->forAll(
+        Generator\elements(...$categories)
+    )->then(function (string $selectedCategory) {
+        Car::factory()->count(20)->create(); // random categories
+
+        $results = $this->carService->filter(['category' => $selectedCategory]);
+
+        foreach ($results as $car) {
+            $this->assertEquals($selectedCategory, $car->category);
+        }
+    });
+}
+```
+
+### Unit Test Coverage
+
+| Area | Test Type | Prioritas |
+|---|---|---|
+| BookingService::calculateTotalPrice | Property | Tinggi |
+| BookingService::checkAvailability | Property | Tinggi |
+| Car listing filter | Property | Tinggi |
+| Admin route authorization | Property | Tinggi |
+| Registration role assignment | Property | Tinggi |
+| Password hashing | Property | Tinggi |
+| Booking cancellation state | Property | Tinggi |
+| Primary image exclusivity | Property | Sedang |
+| Pagination limit | Property | Sedang |
+| File upload validation | Property | Sedang |
+| Login/logout flow | Example | Tinggi |
+| Admin CRUD operations | Example | Sedang |
+| Error messages | Example | Sedang |
+
+### Integration Tests
+
+- Verifikasi file storage path saat upload gambar
+- Verifikasi koneksi database PostgreSQL
+- End-to-end booking flow (create → confirm → complete)
+
+### Test Database
+
+Gunakan SQLite in-memory untuk unit dan property tests:
+
+```php
+// phpunit.xml
+<env name="DB_CONNECTION" value="sqlite"/>
+<env name="DB_DATABASE" value=":memory:"/>
+```
+
+Gunakan PostgreSQL test database untuk integration tests.
+unutk config PostgreSQL
+username : postgres
+password : a atau 12345678 atau postgres
+host : localhost
+port : 5432
+database : dream_drive_rental_car
